@@ -1,0 +1,104 @@
+name: Build PULSE Launcher
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Проверенный коммит Zalith Launcher 2
+  ZALITH_REF: a2e3ef5bd355d63cd945d4a275a0f94d41152aaa
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Fetch Zalith source
+        run: |
+          git init source
+          cd source
+          git remote add origin https://github.com/ZalithLauncher/ZalithLauncher2.git
+          git fetch --depth 1 origin "$ZALITH_REF"
+          git checkout FETCH_HEAD
+
+      - name: Apply PULSE branding
+        working-directory: source
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def patch(path, old, new):
+              p = Path(path)
+              text = p.read_text(encoding="utf-8")
+              if text.count(old) != 1:
+                  raise SystemExit(f"Patch failed: {path}: {old!r}")
+              p.write_text(text.replace(old, new), encoding="utf-8")
+
+          props = "ZalithLauncher/gradle.properties"
+          patch(props, "launcher_name=ZalithLauncher", "launcher_name=PULSE")
+          patch(props, "launcher_app_name=Zalith Launcher", "launcher_app_name=PULSE")
+          patch(props, "launcher_short_name=ZL2", "launcher_short_name=PULSE")
+          patch(props, "url_home=https://github.com/ZalithLauncher/ZalithLauncher2",
+                "url_home=https://github.com/Aldik2012/Pulse")
+          patch(props, "launcher_version_code=200052", "launcher_version_code=1")
+          patch(props, "launcher_version_name=2.9.2", "launcher_version_name=0.1.0")
+
+          gradle = "ZalithLauncher/build.gradle.kts"
+          patch(gradle, "applicationId = zalithPackageName",
+                'applicationId = "com.pulse.launcher"')
+          patch(gradle, 'applicationIdSuffix = ".v2"\n', "\n")
+
+          settings = "ZalithLauncher/src/main/java/com/movtery/zalithlauncher/setting/LauncherSettings.kt"
+          patch(settings,
+                "if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ColorThemeType.DYNAMIC\n        else ColorThemeType.EMBERMIRE",
+                "ColorThemeType.CUSTOM")
+          patch(settings, '"launcherCustomColor", Color.Blue.toArgb()',
+                '"launcherCustomColor", Color(0xFF7C4DFF).toArgb()')
+          patch(settings, '"launcherDarkMode", DarkMode.FollowSystem',
+                '"launcherDarkMode", DarkMode.Enable')
+          PY
+          git diff --stat
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Setup Rust (PetLib)
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+          curl -fsSL https://github.com/bbqsrc/cargo-ndk/releases/download/v4.1.2/cargo-ndk-x86_64-unknown-linux-gnu-v4.1.2.tgz \
+            | tar xz -C "$HOME/.cargo/bin" --strip-components=1
+          cargo ndk --version
+
+      - name: Setup Android SDK and NDK
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;25.2.9519653"
+          NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+
+      - name: Build PULSE ARM64
+        working-directory: source
+        env:
+          OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
+          CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
+        run: |
+          chmod +x gradlew
+          ./gradlew ZalithLauncher:assembleDebug -Darch=arm64 --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: PULSE-Launcher-ARM64
+          path: source/ZalithLauncher/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
